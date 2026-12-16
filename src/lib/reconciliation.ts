@@ -9,7 +9,8 @@ import {
 import { assignByCoverageWeight } from './distribution';
 import { agentCoverageWeights } from './coverage';
 import { writeAssignment } from './assignment';
-import { loadClientCommissionConfig, priceRow, type ClientCommissionConfig } from './commission';
+import { loadClientCommissionConfig, priceRow, recomputeClientCommissionSafe } from './commission';
+import type { CommissionSettings } from './commission-math';
 
 export interface ProcessResult {
   updatedCount: number;
@@ -153,7 +154,7 @@ export async function processReconciliation(
     const paidAmount = Math.max(0, newCumulativePaid - debtor.cumulativePaid);
     touched.add(debtor.id);
 
-    const priced = priceRow(commissionConfig, row.bucketRaw, paidAmount, !!debtor.assignedAgentId);
+    const priced = priceRow(commissionConfig, row, paidAmount, !!debtor.assignedAgentId);
 
     await prisma.$transaction([
       prisma.debtor.update({
@@ -167,7 +168,7 @@ export async function processReconciliation(
           oldBalance: debtor.balance,
           newBalance,
           paidAmount,
-          bucket: priced.bucket,
+          ...priced.store,
           companyCommission: priced.companyCommission,
           agentCommission: priced.agentCommission,
         },
@@ -194,6 +195,9 @@ export async function processReconciliation(
     unmatchedCount > 0
       ? `${unmatchedCount} of ${rows.length} record(s) could not be matched to a debtor or added as a new account (missing name/phone/amount owed).`
       : null;
+
+  // Credit each payment to whoever held the account on its payment day, at today's rates.
+  await recomputeClientCommissionSafe(clientId);
 
   return { updatedCount, totalUpdated, unmatchedCount, newAccountsCount, status, errorSummary };
 }
@@ -362,12 +366,12 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
         debtorUpdates.push(
           prisma.debtor.update({ where: { id: debtor.id }, data: { cumulativePaid: newCumulativePaid, balance: newBalance } })
         );
-        const priced = priceRow(commissionConfig, row.bucketRaw, paidAmount, !!debtor.assignedAgentId);
+        const priced = priceRow(commissionConfig, row, paidAmount, !!debtor.assignedAgentId);
         entryCreates.push(
           prisma.reconciliationEntry.create({
             data: {
               reconciliationId, debtorId: debtor.id, oldBalance, newBalance, paidAmount,
-              bucket: priced.bucket, companyCommission: priced.companyCommission, agentCommission: priced.agentCommission,
+              ...priced.store, companyCommission: priced.companyCommission, agentCommission: priced.agentCommission,
             },
           })
         );
@@ -432,6 +436,7 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
         },
         { timeout: 60_000 }
       );
+      await recomputeClientCommissionSafe(r.clientId);
     }
 
     return { processed: cursor - startCursor, done };
@@ -578,7 +583,7 @@ async function createNewAccounts(
   reconciliationId: string,
   clientId: string,
   unmergedRows: ReconciliationRow[],
-  commissionConfig: ClientCommissionConfig | null,
+  commissionConfig: CommissionSettings | null,
   ctx: NewAccountContext
 ): Promise<{ createdCount: number; paidTotal: number }> {
   const newAccountRows = mergeNewAccountRows(unmergedRows);
@@ -629,14 +634,14 @@ async function createNewAccounts(
   for (let i = 0; i < created.length; i++) {
     const debtor = created[i];
     if (debtor.cumulativePaid > 0) {
-      const priced = priceRow(commissionConfig, newAccountRows[i].bucketRaw, debtor.cumulativePaid, assignment.has(debtor.id));
+      const priced = priceRow(commissionConfig, newAccountRows[i], debtor.cumulativePaid, assignment.has(debtor.id));
       entries.push({
         reconciliationId,
         debtorId: debtor.id,
         oldBalance: debtor.amountOwed,
         newBalance: debtor.balance,
         paidAmount: debtor.cumulativePaid,
-        bucket: priced.bucket,
+        ...priced.store,
         companyCommission: priced.companyCommission,
         agentCommission: priced.agentCommission,
       });

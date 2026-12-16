@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/session';
 import { requireRole, isSessionPayload } from '@/lib/rbac';
-import { BUCKET_ORDER } from '@/lib/commission';
+import { BUCKET_ORDER, recomputeClientCommissionSafe } from '@/lib/commission';
 
 export async function GET(req: Request) {
   const session = await getSession();
@@ -68,5 +68,6 @@ export async function POST(req: Request) {
   }
 
   const created = await prisma.commissionRate.create({ data: { clientId, bucket, rate } });
+  await recomputeClientCommissionSafe(clientId);
   return NextResponse.json({ rate: created }, { status: 201 });
 }

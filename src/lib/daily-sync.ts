@@ -10,7 +10,7 @@ import {
 import { assignByCoverageWeight } from './distribution';
 import { agentCoverageWeights } from './coverage';
 import { applyAssignment } from './assignment';
-import { loadClientCommissionConfig, priceRow } from './commission';
+import { loadClientCommissionConfig, priceRow, recomputeClientCommissionSafe } from './commission';
 
 // One INSERT per this many rows — same reasoning as file-import.ts's BATCH_SIZE: keeps any
 // single query lightweight regardless of how many genuinely new loans showed up (worst
@@ -203,7 +203,7 @@ async function syncPayments(
   const debtorUpdates: ReturnType<typeof prisma.debtor.update>[] = [];
   const entryData: {
     debtorId: string; oldBalance: number; newBalance: number; paidAmount: number;
-    paidDate: Date; bucket: string | null; companyCommission: number | null; agentCommission: number | null;
+    paidDate: Date; bucket: string | null; dayFrom: number | null; dayTo: number | null; companyCommission: number | null; agentCommission: number | null;
   }[] = [];
 
   for (const row of thisMonthRows) {
@@ -222,9 +222,9 @@ async function syncPayments(
     entryData.push({
       debtorId: debtor.id, oldBalance, newBalance, paidAmount: row.paidAmount,
       paidDate: row.paidDate,
-      bucket: priced.bucket,
-      companyCommission: priced.bucket === 'FLAT' ? priced.companyCommission : row.companyCommission,
-      agentCommission: priced.bucket === 'FLAT' ? priced.agentCommission : null,
+      ...priced.store,
+      companyCommission: priced.flat ? priced.companyCommission : row.companyCommission,
+      agentCommission: priced.flat ? priced.agentCommission : null,
     });
     appliedCount++;
     recordedKeys.add(dedupeKey(debtor.id, row.paidDate, row.paidAmount));
@@ -251,6 +251,8 @@ async function syncPayments(
       }),
       ...debtorUpdates,
     ]);
+    // Credit each payment to whoever held the account on its payment day, at today's rates.
+    await recomputeClientCommissionSafe(file.clientId);
   }
 
   return { appliedCount, skippedCount };

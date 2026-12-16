@@ -6,13 +6,14 @@ import KPICard from '@/app/components/KPICard';
 import EmptyState from '@/components/ui/EmptyState';
 import { useCachedQuery } from '@/lib/use-cached-query';
 import { useClients } from '@/lib/use-clients';
-import { formatMoney, formatMoneyM } from '@/lib/money';
+import { formatMoneyWhole, formatMoneyM } from '@/lib/money';
 import { t } from '@/i18n';
 import { monthKey, quarterOf, shiftQuarter } from '@/lib/performance-history-keys';
 import { Row, Report, FileOption, AgentOption, pct, monthLabel, shortMonth, periodLabel, change } from './perf-shared';
 import AgentView from './AgentView';
 import CompareView from './CompareView';
 import LeaderboardView from './LeaderboardView';
+import PerformancePrintReport from './PerformancePrintReport';
 
 export default function PerformanceHistoryContent() {
   const thisMonth = monthKey(new Date());
@@ -70,8 +71,13 @@ export default function PerformanceHistoryContent() {
 
   const sel = 'h-9 rounded-md border border-border bg-card px-2 text-sm text-foreground';
 
+  // On the Overview tab the printout is its own layout (PerformancePrintReport); the screen
+  // layout is hidden when printing. The other tabs still print as they look on screen.
+  const customPrint = tab === 'overview' && !!report && !noData;
+
   return (
-    <div className="mx-auto max-w-[1400px] space-y-6 p-4 lg:p-6">
+    <>
+    <div className={`mx-auto max-w-[1400px] space-y-6 p-4 lg:p-6 ${customPrint ? 'print:hidden' : ''}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-foreground">{t('Performance History')}</h1>
@@ -189,7 +195,7 @@ export default function PerformanceHistoryContent() {
                 <h2 className="mb-3 text-sm font-semibold text-foreground">{t('Recovered, last 12 months')}</h2>
                 <div className="flex h-32 items-end gap-2">
                   {report.trend.map((p) => (
-                    <div key={p.month} className="flex flex-1 flex-col items-center justify-end gap-1" title={`${monthLabel(p.month)}: ${formatMoney(p.recovered)}`}>
+                    <div key={p.month} className="flex flex-1 flex-col items-center justify-end gap-1" title={`${monthLabel(p.month)}: ${formatMoneyWhole(p.recovered)}`}>
                       <div
                         className={`w-full rounded-t ${report.months.some((m) => m.month === p.month) ? 'bg-primary' : 'bg-primary/30'} ${p.live ? 'opacity-70' : ''}`}
                         style={{ height: `${Math.max(2, (p.recovered / maxTrend) * 100)}%` }}
@@ -225,6 +231,8 @@ export default function PerformanceHistoryContent() {
         </>
       )}
     </div>
+    {customPrint && report && <PerformancePrintReport report={report} filterSummary={filterSummary} />}
+    </>
   );
 }
 
@@ -256,13 +264,13 @@ function BreakdownTable({ title, firstCol, rows, showSub }: { title: string; fir
                     {r.name}
                     {showSub && r.subtitle && <div className="text-xs text-muted-foreground">{r.subtitle}</div>}
                   </td>
-                  <td className="px-3 py-2 text-right font-medium text-foreground">{formatMoney(r.recovered)}</td>
+                  <td className="px-3 py-2 text-right font-medium text-foreground">{formatMoneyWhole(r.recovered)}</td>
                   <td className="px-3 py-2 text-right">{pct(r.recoveryRate)}</td>
                   <td className="px-3 py-2 text-right">{r.accountsAssigned}</td>
                   <td className="px-3 py-2 text-right">{r.accountsPaid}</td>
                   <td className="px-3 py-2 text-right">{r.callsMade}</td>
                   <td className="px-3 py-2 text-right">{r.promisesMade}</td>
-                  <td className="px-3 py-2 text-right">{r.agentCommission ? formatMoney(r.agentCommission) : '—'}</td>
+                  <td className="px-3 py-2 text-right">{r.agentCommission ? formatMoneyWhole(r.agentCommission) : '—'}</td>
                 </tr>
               ))}
             </tbody>

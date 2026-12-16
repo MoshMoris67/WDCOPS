@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireRole, isSessionPayload } from '@/lib/rbac';
+import { recomputeClientCommissionSafe } from '@/lib/commission';
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await requireRole(['admin']);
@@ -16,6 +17,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
   const updated = await prisma.commissionRate.update({ where: { id }, data: { rate } }).catch(() => null);
   if (!updated) return NextResponse.json({ error: 'Commission rate not found' }, { status: 404 });
+  await recomputeClientCommissionSafe(updated.clientId);
 
   return NextResponse.json({ rate: updated });
 }
@@ -25,6 +27,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   if (!isSessionPayload(session)) return session;
 
   const { id } = await params;
-  await prisma.commissionRate.delete({ where: { id } }).catch(() => null);
+  const deleted = await prisma.commissionRate.delete({ where: { id } }).catch(() => null);
+  if (deleted) await recomputeClientCommissionSafe(deleted.clientId);
   return NextResponse.json({ ok: true });
 }
