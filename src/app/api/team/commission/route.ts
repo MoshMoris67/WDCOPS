@@ -38,6 +38,7 @@ export async function GET(req: Request) {
     totals: commission.totals,
     totalLoans: commission.totalLoans,
     assignedLoans: commission.assignedLoans,
-    ...(preview ? { data: commission.data } : {}),
+    // The preview only needs money per band and agent, not which loans — those lists can be large.
+    ...(preview ? { data: { ...commission.data, cells: commission.data.cells.map(({ loanRefs: _loanRefs, ...cell }) => cell) } } : {}),
   });
 }

@@ -942,6 +942,9 @@ export interface ReconciliationRow {
    * loadTableWithSheetTags — set for clients whose files use the sheet itself as a bucket
    * (see lib/commission.ts), null otherwise. Not a column value; independent of `mapping`. */
   bucketRaw: string | null;
+  /** Days overdue from a mapped days column, when the client's file has one (see
+   * ReconciliationMapping.daysCol). Takes precedence over the sheet name for commission bands. */
+  daysInArrears?: number | null;
 }
 
 export interface ReconciliationMapping {
@@ -951,6 +954,9 @@ export interface ReconciliationMapping {
   amountCol?: number;
   nameCol?: number;
   amountOwedCol?: number;
+  /** Optional: a column holding how many days overdue each account is. Used to place each payment
+   *  in the client's commission band when the bands are not given by sheet name. */
+  daysCol?: number;
   /** Demo only: the currency the file's amounts are in. They are converted to USD on import. */
   currency?: string;
 }
@@ -975,7 +981,9 @@ export function suggestReconciliationMapping(headers: string[], type: 'full' | '
   const nameCol = findColumn(cols, SYNONYMS.name) ?? findColumnFuzzy(cols, ['name']);
   const amountOwedCol = findColumn(cols, SYNONYMS.amountOwed);
 
-  return { loanRefCol, phoneCol, amountCol, nameCol, amountOwedCol };
+  const daysCol = findColumn(cols, ['daysinarrears', 'daysoverdue', 'dayspastdue', 'dayspastduedate', 'dpd', 'daysoverduedpd', 'agingdays', 'daysdelinquent', 'arrearsdays']);
+
+  return { loanRefCol, phoneCol, amountCol, nameCol, amountOwedCol, daysCol };
 }
 
 export interface ReconciliationPreview {
@@ -1024,7 +1032,7 @@ export function parseReconciliationRows(
   type: 'full' | 'partial',
   sheetTags?: string[]
 ): ParseResult<ReconciliationRow> {
-  const { loanRefCol, phoneCol, amountCol, nameCol, amountOwedCol } = mapping;
+  const { loanRefCol, phoneCol, amountCol, nameCol, amountOwedCol, daysCol } = mapping;
 
   const errors: string[] = [];
   if (loanRefCol === undefined && phoneCol === undefined) {
@@ -1062,6 +1070,7 @@ export function parseReconciliationRows(
       name,
       amountOwed: amountOwed === null ? null : usdFromFileAmount(amountOwed, mapping.currency),
       bucketRaw: sheetTags?.[i] ?? null,
+      daysInArrears: daysCol !== undefined ? cellNumber(row, daysCol) : null,
     });
   }
 

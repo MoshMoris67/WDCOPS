@@ -284,6 +284,13 @@ model ReconciliationEntry {
   bucket            String?
   companyCommission Float?
   agentCommission   Float?
+  // How many days overdue the account was for this payment, as a range, from the sheet name
+  // ("0-59", "Above 120") or a days column in the file. Kept as the raw range — not as a band —
+  // so a client's own bands (and their rates) can be set or changed after the file is imported;
+  // see lib/commission-math.ts bandFor. dayTo null = open-ended ("and above"). A written-off
+  // payment has bucket 'WO' and no days. Older rows carry only `bucket` (B30…WO).
+  dayFrom Int?
+  dayTo   Int?
 
   // The real-world payment date from the source file (see lib/daily-sync.ts) — distinct
   // from createdAt, which is when wellcashops recorded the entry. Null for every

@@ -203,7 +203,7 @@ async function syncPayments(
   const debtorUpdates: ReturnType<typeof prisma.debtor.update>[] = [];
   const entryData: {
     debtorId: string; oldBalance: number; newBalance: number; paidAmount: number;
-    paidDate: Date; bucket: string | null; companyCommission: number | null; agentCommission: number | null;
+    paidDate: Date; bucket: string | null; dayFrom: number | null; dayTo: number | null; companyCommission: number | null; agentCommission: number | null;
   }[] = [];
 
   for (const row of thisMonthRows) {
@@ -222,7 +222,7 @@ async function syncPayments(
     entryData.push({
       debtorId: debtor.id, oldBalance, newBalance, paidAmount: row.paidAmount,
       paidDate: row.paidDate,
-      bucket: priced.bucket,
+      ...priced.store,
       companyCommission: priced.flat ? priced.companyCommission : row.companyCommission,
       agentCommission: priced.flat ? priced.agentCommission : null,
     });

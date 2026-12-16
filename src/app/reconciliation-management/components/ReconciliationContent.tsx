@@ -80,6 +80,7 @@ interface ReconPreview {
     amountCol?: number;
     nameCol?: number;
     amountOwedCol?: number;
+    daysCol?: number;
   };
 }
 
@@ -89,10 +90,11 @@ interface ReconMappingState {
   amountCol: string;
   nameCol: string;
   amountOwedCol: string;
+  daysCol: string;
 }
 
 const EMPTY_RECON_MAPPING: ReconMappingState = {
-  loanRefCol: '', phoneCol: '', amountCol: '', nameCol: '', amountOwedCol: '',
+  loanRefCol: '', phoneCol: '', amountCol: '', nameCol: '', amountOwedCol: '', daysCol: '',
 };
 
 function reconMappingFromSuggestion(suggested: ReconPreview['suggested']): ReconMappingState {
@@ -103,6 +105,7 @@ function reconMappingFromSuggestion(suggested: ReconPreview['suggested']): Recon
     amountCol: s(suggested.amountCol),
     nameCol: s(suggested.nameCol),
     amountOwedCol: s(suggested.amountOwedCol),
+    daysCol: s(suggested.daysCol),
   };
 }
 
@@ -123,6 +126,7 @@ function buildReconMappingPayload(m: ReconMappingState) {
     amountCol: n(m.amountCol),
     nameCol: n(m.nameCol),
     amountOwedCol: n(m.amountOwedCol),
+    daysCol: n(m.daysCol),
   };
 }
 
@@ -959,6 +963,19 @@ export default function ReconciliationContent() {
                     </select>
                   </div>
                 ))}
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-foreground uppercase tracking-wide">{t('Days overdue (optional)')}</label>
+                <p className="text-xs text-muted-foreground">{t('Used to price commission when the client has its own aging bands. If this file has no such column, the sheet name (e.g. "0-59") is used instead.')}</p>
+                <select
+                  value={reconMapping.daysCol}
+                  onChange={(e) => setReconMapping((m) => ({ ...m, daysCol: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-input border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-ring/50"
+                >
+                  <option value="">{t('Not in this file')}</option>
+                  {reconPreview.headers.map((h, i) => <option key={i} value={i}>{h}</option>)}
+                </select>
               </div>
 
               <div className="space-y-1">

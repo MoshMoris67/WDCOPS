@@ -1,17 +1,17 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Percent } from 'lucide-react';
+import { Percent, Plus, Trash2 } from 'lucide-react';
 import { toast } from '@/lib/toast';
 import { t } from '@/i18n';
 import { formatMoneyWhole } from '@/lib/money';
 import { monthKey } from '@/lib/performance-history-keys';
 import {
-  BUCKET_LABELS,
-  BUCKET_ORDER,
-  DEFAULT_RATES,
+  STANDARD_BANDS,
+  bandKey,
   buildCommissionTables,
   validateSettings,
+  type Band,
   type CommissionData,
   type CommissionMode,
   type CommissionSettings,
@@ -28,8 +28,19 @@ interface PreviewPayload {
   month: string;
 }
 
+/** A band as typed: text boxes, so "1" on the way to "10" is fine. */
+interface BandDraft {
+  id: number;
+  from: string;
+  to: string; // empty = and above
+  rate: string; // percent
+  writtenOff: boolean;
+}
+
 const toPct = (fraction: number | null | undefined) => (fraction === null || fraction === undefined ? '' : String(Math.round(fraction * 1000) / 10));
 const fromPct = (s: string) => (s.trim() === '' ? NaN : Number(s) / 100);
+let nextId = 1;
+const draftOf = (b: Band): BandDraft => ({ id: nextId++, from: b.from === null ? '' : String(b.from), to: b.to === null ? '' : String(b.to), rate: toPct(b.rate), writtenOff: b.writtenOff });
 
 // Settings > Commission. Everything on this card is "what is set now": saving reprices the
 // client's stored payments immediately, and the preview underneath recalculates from the
@@ -40,10 +51,10 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // The draft (what the inputs show). Percent strings so typing "1" on the way to "10" is fine.
+  // The draft (what the inputs show).
   const [mode, setMode] = useState<CommissionMode>('off');
   const [flat, setFlat] = useState('');
-  const [bucketPct, setBucketPct] = useState<Record<string, string>>({});
+  const [bands, setBands] = useState<BandDraft[]>([]);
   const [share, setShare] = useState('20');
 
   useEffect(() => {
@@ -53,7 +64,7 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
   const resetDraft = useCallback((s: CommissionSettings) => {
     setMode(s.mode);
     setFlat(toPct(s.flatRate));
-    setBucketPct(Object.fromEntries(BUCKET_ORDER.map((b) => [b, toPct(s.bucketRates[b])])));
+    setBands([...s.bands].sort((a, b) => (a.writtenOff ? 1 : b.writtenOff ? -1 : (a.from as number) - (b.from as number))).map(draftOf));
     setShare(toPct(s.agentShare));
   }, []);
 
@@ -80,20 +91,19 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
     load(clientId);
   }, [clientId, load]);
 
-  // The draft as settings, plus whether it can be saved.
+  // The draft as settings. Bands with an unreadable box are kept as NaN so validation catches them.
   const draft: CommissionSettings = useMemo(() => {
-    const bucketRates: CommissionSettings['bucketRates'] = {};
-    for (const b of BUCKET_ORDER) {
-      const v = fromPct(bucketPct[b] ?? '');
-      if (Number.isFinite(v)) bucketRates[b] = v;
-    }
-    return { mode, flatRate: mode === 'flat' ? fromPct(flat) : null, bucketRates, agentShare: fromPct(share) };
-  }, [mode, flat, bucketPct, share]);
+    const parsed: Band[] = bands.map((b) => {
+      const part = { from: b.writtenOff ? null : b.from.trim() === '' ? NaN : Number(b.from), to: b.writtenOff || b.to.trim() === '' ? null : Number(b.to), writtenOff: b.writtenOff };
+      return { ...part, key: bandKey(part), rate: fromPct(b.rate) };
+    });
+    return { mode, flatRate: mode === 'flat' ? fromPct(flat) : null, bands: mode === 'bucket' ? parsed : [], agentShare: fromPct(share) };
+  }, [mode, flat, bands, share]);
   const problem = mode === 'off' ? (Number.isFinite(draft.agentShare) ? null : "The agent's share must be between 0% and 100%") : validateSettings(draft);
   const dirty = !!loaded && JSON.stringify(normalise(draft)) !== JSON.stringify(normalise(loaded.settings));
 
   // Preview: the same payments priced with what is saved vs what is typed. While the draft is
-  // incomplete (e.g. an empty box) the preview keeps showing the saved figures.
+  // incomplete the preview keeps showing the saved figures.
   const saved = useMemo(() => (loaded ? buildCommissionTables(loaded.data, loaded.settings) : null), [loaded]);
   const preview = useMemo(() => {
     if (!loaded) return null;
@@ -111,7 +121,7 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
       const res = await fetch(`/api/clients/${clientId}/commission`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, flatRate: draft.flatRate, bucketRates: draft.bucketRates, agentShare: draft.agentShare }),
+        body: JSON.stringify({ mode, flatRate: draft.flatRate, bands: draft.bands.map((b) => ({ from: b.from, to: b.to, rate: b.rate, writtenOff: b.writtenOff })), agentShare: draft.agentShare }),
       });
       const payload = await res.json();
       if (!res.ok) {
@@ -129,7 +139,14 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
     }
   }
 
-  const input = 'w-24 px-3 py-2 text-sm bg-input border border-border rounded-lg font-tabular focus:outline-none focus:ring-2 focus:ring-ring/50';
+  const setBand = (id: number, patch: Partial<BandDraft>) => setBands((bs) => bs.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  const addBand = () => {
+    const last = [...bands].filter((b) => !b.writtenOff).sort((a, b) => Number(a.from) - Number(b.from)).pop();
+    const next = last && last.to.trim() !== '' && Number.isFinite(Number(last.to)) ? String(Number(last.to) + 1) : '';
+    setBands([...bands, { id: nextId++, from: next, to: '', rate: '', writtenOff: false }]);
+  };
+
+  const input = 'w-28 px-3 py-2 text-sm bg-input border border-border rounded-lg font-tabular focus:outline-none focus:ring-2 focus:ring-ring/50';
   const radio = (value: CommissionMode, label: string, hint: string) => (
     <label key={value} className={`flex-1 min-w-[180px] cursor-pointer rounded-lg border p-3 text-sm ${mode === value ? 'border-primary bg-primary/5' : 'border-border'}`}>
       <input type="radio" name="commission-mode" className="mr-2" checked={mode === value} onChange={() => setMode(value)} />
@@ -139,9 +156,9 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
   );
 
   const money = (n: number) => formatMoneyWhole(n);
+  const diff = (a: number, b: number) => (Math.abs(a - b) < 0.005 ? null : b - a);
   // Row-by-row differences only make sense when the rows are the same kind (not bands vs one flat row).
   const sameMode = !!loaded && loaded.settings.mode === mode;
-  const diff = (a: number, b: number) => (Math.abs(a - b) < 0.005 ? null : b - a);
   const monthName = loaded ? new Date(`${loaded.month}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '';
 
   return (
@@ -172,7 +189,7 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
           <div className="flex flex-wrap gap-3">
             {radio('off', t('No commission'), t('Nothing is calculated for this client.'))}
             {radio('flat', t('One rate for everything'), t('The same percentage on every collection, whatever its aging band.'))}
-            {radio('bucket', t('Rate per aging band'), t('Each band has its own percentage, taken from the sheet a payment came from.'))}
+            {radio('bucket', t('Rate per aging band'), t('Each band has its own percentage, matched by how many days overdue the account was.'))}
           </div>
 
           {mode === 'flat' && (
@@ -184,28 +201,55 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
           )}
 
           {mode === 'bucket' && (
-            <div className="space-y-2">
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-                {BUCKET_ORDER.map((b) => (
-                  <label key={b} className="text-xs text-muted-foreground">
-                    {t(BUCKET_LABELS[b])}
-                    <span className="mt-1 flex items-center gap-1">
-                      <input
-                        type="number"
-                        step="0.1"
-                        min="0"
-                        max="100"
-                        className={input}
-                        value={bucketPct[b] ?? ''}
-                        placeholder={String(DEFAULT_RATES[b] * 100)}
-                        onChange={(e) => setBucketPct({ ...bucketPct, [b]: e.target.value })}
-                      />
-                      <span>%</span>
-                    </span>
-                  </label>
-                ))}
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">
+                {t('Define the client\'s own bands by days overdue. A payment\'s days come from the name of the sheet it was listed on ("0-59", "60-120", "Above 120") or from a days column mapped when the file is imported. A payment that fits no band, or straddles two, is shown as not priced.')}
+              </p>
+              <div className="overflow-x-auto">
+                <table className="text-sm">
+                  <thead>
+                    <tr className="text-left text-xs text-muted-foreground">
+                      <th className="pr-3 pb-1 font-medium">{t('From day')}</th>
+                      <th className="pr-3 pb-1 font-medium">{t('To day')}</th>
+                      <th className="pr-3 pb-1 font-medium">{t('Commission')} %</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bands.map((b) => (
+                      <tr key={b.id}>
+                        {b.writtenOff ? (
+                          <td colSpan={2} className="pr-3 py-1 text-foreground">{t('Written off')}</td>
+                        ) : (
+                          <>
+                            <td className="pr-3 py-1"><input type="number" min="0" step="1" className={input} value={b.from} onChange={(e) => setBand(b.id, { from: e.target.value })} placeholder="0" /></td>
+                            <td className="pr-3 py-1"><input type="number" min="0" step="1" className={input} value={b.to} onChange={(e) => setBand(b.id, { to: e.target.value })} placeholder={t('and above')} /></td>
+                          </>
+                        )}
+                        <td className="pr-3 py-1"><input type="number" min="0" max="100" step="0.1" className={input} value={b.rate} onChange={(e) => setBand(b.id, { rate: e.target.value })} placeholder="8" /></td>
+                        <td className="py-1">
+                          <button type="button" onClick={() => setBands(bands.filter((x) => x.id !== b.id))} className="p-1.5 rounded-md text-muted-foreground hover:bg-[var(--negative-bg)] hover:text-negative" title={t('Delete')}>
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <p className="text-xs text-muted-foreground">{t('A band left empty uses the standard rate shown in grey (4 / 7 / 9 / 10 / 10%).')}</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={addBand} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary">
+                  <Plus size={13} /> {t('Add band')}
+                </button>
+                {!bands.some((b) => b.writtenOff) && (
+                  <button type="button" onClick={() => setBands([...bands, { id: nextId++, from: '', to: '', rate: '', writtenOff: true }])} className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary">
+                    <Plus size={13} /> {t('Add written-off row')}
+                  </button>
+                )}
+                <button type="button" onClick={() => setBands(STANDARD_BANDS.map(draftOf))} className="rounded-lg px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground">
+                  {t('Use standard bands (30–59, 60–89, 90–120, 121+, written off)')}
+                </button>
+              </div>
             </div>
           )}
 
@@ -294,7 +338,7 @@ export default function CommissionSettingsCard({ clients, clientHint, offlineBlo
                           <tr key={a.agentId} className="border-b border-border/60">
                             <td className="px-4 py-2 text-foreground">{a.agentName}</td>
                             <td className="px-3 py-2 text-right font-tabular">{money(a.collections)}</td>
-                            <Change now={a.agentCommission} was={was?.agentCommission ?? 0} money={money} />
+                            <Change now={a.agentCommission} was={sameMode ? (was?.agentCommission ?? 0) : null} money={money} />
                           </tr>
                         );
                       })}
@@ -326,12 +370,12 @@ function Change({ now, was, money }: { now: number; was: number | null; money: (
   );
 }
 
-// Compare drafts and saved settings on what matters (ignoring a bucket rate equal to "unset").
+// Compare drafts and saved settings on what matters.
 function normalise(s: CommissionSettings) {
   return {
     mode: s.mode,
     flat: s.mode === 'flat' ? round(s.flatRate) : null,
-    buckets: s.mode === 'bucket' ? BUCKET_ORDER.map((b) => round(s.bucketRates[b])) : [],
+    bands: s.mode === 'bucket' ? [...s.bands].map((b) => [b.writtenOff, b.from, b.to, round(b.rate)]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : [],
     share: s.mode === 'off' ? null : round(s.agentShare),
   };
 }
