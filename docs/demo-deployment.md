@@ -134,3 +134,21 @@ messages and dates.
   translated. Disposition names are translated when the text matches a known one.
 - Exports (Excel downloads) stay in English.
 - The Uganda system has no switcher and is unchanged.
+
+## Demo data on/off (Settings > Demo data)
+
+Admins of a demo deployment get a **Demo data** card in Settings. *Add demo data* fills the
+database with the fictional clients, accounts, calls, payments and five months of
+performance history from `prisma/demo-data.js`; *Remove demo data* deletes exactly those
+rows (every one has an id starting `demo-`) and nothing else. Removal is refused while you
+are signed in with a demo account, when no real admin exists, or when real accounts are
+attached to demo clients/agents. The office (Uganda) system has no such switch (404).
+
+`prisma/seed-demo.js` still exists for a from-scratch rebuild; it wipes the whole database
+and then calls the same `createDemoData`.
+
+## Keeping the demo private before launch
+
+Set `ACCESS_GATE_KEY` on the Render service. Every page then shows "This site is not open
+yet" until the key is entered once (or the site is opened with `/?key=<key>`, which sets a
+30-day cookie). Delete the variable to open the site to everyone.

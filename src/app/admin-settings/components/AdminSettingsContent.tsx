@@ -11,6 +11,7 @@ import { toast } from '@/lib/toast';
 import { getCached, setCached } from '@/lib/offline-cache';
 import { useOfflineGuard } from '@/lib/use-offline-guard';
 import { DEPLOYMENT } from '@/config/deployment';
+import DemoDataCard from './DemoDataCard';
 import { t } from '@/i18n';
 
 interface ClientOption {
@@ -516,6 +517,8 @@ export default function AdminSettingsContent() {
           </table>
         </div>
       </div>
+
+      {process.env.NEXT_PUBLIC_DEMO_MODE === 'true' && <DemoDataCard />}
 
       <div className="bg-card rounded-xl shadow-card border border-border p-5">
         <div className="flex items-center gap-2 mb-2">

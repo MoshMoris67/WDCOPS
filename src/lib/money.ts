@@ -31,8 +31,26 @@ export function formatMoney(amount: number): string {
 
 export function formatMoneyM(amount: number): string {
   const { code, value, fractionDigits } = convert(amount);
-  if (value >= 1000000) return `${code} ${(value / 1000000).toFixed(1)}M`;
+  if (value >= 1000000) return `${code} ${(value / 1000000).toLocaleString(DEPLOYMENT.locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}M`;
   return full(code, value, fractionDigits);
+}
+
+/** Full number rounded to the currency's smallest unit (whole shillings), so a stray
+ *  fraction never prints as "2,468,478.022". For tables and printouts. */
+export function formatMoneyWhole(amount: number): string {
+  const { code, value, fractionDigits } = convert(amount);
+  return `${code} ` + value.toLocaleString(DEPLOYMENT.locale, { maximumFractionDigits: fractionDigits ?? 0 });
+}
+
+/** Just the number, whole units, no currency code — for table cells under a "(UGX)" heading. */
+export function formatMoneyBare(amount: number): string {
+  const { value, fractionDigits } = convert(amount);
+  return value.toLocaleString(DEPLOYMENT.locale, { maximumFractionDigits: fractionDigits ?? 0 });
+}
+
+/** The active currency code, e.g. "UGX". */
+export function currencyCode(): string {
+  return getActiveCurrency().code;
 }
 
 export function formatMoneyMB(amount: number): string {
