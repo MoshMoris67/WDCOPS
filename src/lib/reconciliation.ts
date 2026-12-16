@@ -9,7 +9,7 @@ import {
 import { assignByCoverageWeight } from './distribution';
 import { agentCoverageWeights } from './coverage';
 import { writeAssignment } from './assignment';
-import { loadClientCommissionConfig, priceRow, type ClientCommissionConfig } from './commission';
+import { loadClientCommissionConfig, priceRow, recomputeClientCommissionSafe, type ClientCommissionConfig } from './commission';
 
 export interface ProcessResult {
   updatedCount: number;
@@ -194,6 +194,9 @@ export async function processReconciliation(
     unmatchedCount > 0
       ? `${unmatchedCount} of ${rows.length} record(s) could not be matched to a debtor or added as a new account (missing name/phone/amount owed).`
       : null;
+
+  // Credit each payment to whoever held the account on its payment day, at today's rates.
+  await recomputeClientCommissionSafe(clientId);
 
   return { updatedCount, totalUpdated, unmatchedCount, newAccountsCount, status, errorSummary };
 }
@@ -432,6 +435,7 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
         },
         { timeout: 60_000 }
       );
+      await recomputeClientCommissionSafe(r.clientId);
     }
 
     return { processed: cursor - startCursor, done };

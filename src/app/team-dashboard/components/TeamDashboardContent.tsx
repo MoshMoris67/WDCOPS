@@ -18,6 +18,8 @@ import { useCachedQuery } from '@/lib/use-cached-query';
 import { getCached, setCached } from '@/lib/offline-cache';
 import { useOfflineGuard } from '@/lib/use-offline-guard';
 import { formatMoneyM } from '@/lib/money';
+import { monthKey } from '@/lib/performance-history-keys';
+import { describeSettings } from '@/lib/commission-math';
 import { t , localeFor } from '@/i18n';
 
 interface ClientSummary {
@@ -93,6 +95,9 @@ interface CommissionCard {
   clientName: string;
   buckets: CommissionBucketRow[];
   agents: CommissionAgentRow[];
+  agentSharePct: number;
+  ratesNote: string;
+  unpricedCollections: number;
 }
 
 const dispositionVariantMap: Record<string, 'cb' | 'ptp' | 'np' | 'na' | 'hu' | 'nb' | 'db' | 'so' | 'os'> = {
@@ -122,6 +127,7 @@ export default function TeamDashboardContent() {
   const [perfAgentId, setPerfAgentId] = useState('All');
   const [commissionCards, setCommissionCards] = useState<CommissionCard[]>([]);
   const [exportingCommissionClientId, setExportingCommissionClientId] = useState<string | null>(null);
+  const [commissionMonth, setCommissionMonth] = useState(() => monthKey(new Date()));
 
   const { blocked: mutationsBlocked, reason: offlineReason } = useOfflineGuard();
 
@@ -172,10 +178,15 @@ export default function TeamDashboardContent() {
     (async () => {
       const results = await Promise.all(clients.map(async (c) => {
         try {
-          const res = await fetch(`/api/team/commission?clientId=${c.id}`);
+          const res = await fetch(`/api/team/commission?clientId=${c.id}&month=${commissionMonth}`);
           const payload = await res.json();
           if (!payload.enabled) return null;
-          return { clientId: c.id, clientName: c.name, buckets: payload.buckets ?? [], agents: payload.agents ?? [] } as CommissionCard;
+          return {
+            clientId: c.id, clientName: c.name, buckets: payload.buckets ?? [], agents: payload.agents ?? [],
+            agentSharePct: Math.round((payload.settings?.agentShare ?? 0) * 1000) / 10,
+            ratesNote: payload.settings ? describeSettings(payload.settings) : '',
+            unpricedCollections: payload.totals?.unpricedCollections ?? 0,
+          } as CommissionCard;
         } catch {
           return null;
         }
@@ -183,12 +194,12 @@ export default function TeamDashboardContent() {
       if (!cancelled) setCommissionCards(results.filter((r): r is CommissionCard => r !== null));
     })();
     return () => { cancelled = true; };
-  }, [authorized, clients]);
+  }, [authorized, clients, commissionMonth]);
 
   async function exportCommission(clientId: string, clientName: string) {
     setExportingCommissionClientId(clientId);
     try {
-      const res = await fetch(`/api/team/commission/export?clientId=${encodeURIComponent(clientId)}`);
+      const res = await fetch(`/api/team/commission/export?clientId=${encodeURIComponent(clientId)}&month=${commissionMonth}`);
       if (!res.ok) {
         const payload = await res.json().catch(() => ({}));
         toast.error(payload.error || t('Could not export commission report'));
@@ -727,9 +738,18 @@ export default function TeamDashboardContent() {
                 <div>
                   <h2 className="text-section-header text-foreground">{t('Commission — {0}', card.clientName)}</h2>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    {t('{0} company commission · {1} agent commission (20% share)', formatMoneyM(totalCompany), formatMoneyM(totalAgent))}
+                    {t('{0} company commission · {1} agent commission ({2}% share)', formatMoneyM(totalCompany), formatMoneyM(totalAgent), card.agentSharePct)}
                   </p>
                 </div>
+                <div className="flex shrink-0 items-center gap-2">
+                <input
+                  type="month"
+                  value={commissionMonth}
+                  max={monthKey(new Date())}
+                  onChange={(e) => e.target.value && setCommissionMonth(e.target.value)}
+                  aria-label={t('Month')}
+                  className="h-9 rounded-md border border-border bg-card px-2 text-sm text-foreground"
+                />
                 <button
                   onClick={() => exportCommission(card.clientId, card.clientName)}
                   disabled={exportingCommissionClientId === card.clientId || mutationsBlocked}
@@ -739,14 +759,21 @@ export default function TeamDashboardContent() {
                   <Download size={15} />
                   {exportingCommissionClientId === card.clientId ? t('Exporting…') : t('Export Excel')}
                 </button>
+                </div>
               </div>
+              <p className="text-xs text-muted-foreground mt-2">
+                {card.ratesNote} · {t('Each payment is credited to the agent who held the account the day it was paid, at the rates set in Settings.')}
+              </p>
+              {card.unpricedCollections > 0 && (
+                <p className="text-xs text-warning mt-1">{t('{0} of collections is not priced — its aging band was not recorded when the file was imported (see Settings > Commission).', formatMoneyM(card.unpricedCollections))}</p>
+              )}
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-border">
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead>
                     <tr className="border-b border-border bg-secondary/30">
-                      {['Bucket / scope', 'Distinct loans', 'Collections', 'Company', 'Agent (20%)'].map((col) => (
+                      {['Bucket / scope', 'Distinct loans', 'Collections', 'Company', 'Agent commission'].map((col) => (
                         <th key={t(col)} className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider whitespace-nowrap">{t(col)}</th>
                       ))}
                     </tr>
@@ -771,7 +798,7 @@ export default function TeamDashboardContent() {
                 <table className="w-full">
                   <thead>
                     <tr className="border-b border-border bg-secondary/30">
-                      {['Agent', 'Distinct loans', 'Collections', 'Company', 'Agent (20%)'].map((col) => (
+                      {['Agent', 'Distinct loans', 'Collections', 'Company', 'Agent commission'].map((col) => (
                         <th key={t(col)} className="px-3 py-2 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider whitespace-nowrap">{t(col)}</th>
                       ))}
                     </tr>

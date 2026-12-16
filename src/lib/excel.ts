@@ -1146,6 +1146,10 @@ export async function buildReportWorkbook(input: {
 
 export async function buildTeamCommissionWorkbook(input: {
   clientName: string;
+  /** "2026-09" — the month the payments were made in. */
+  month?: string;
+  /** Plain-language description of the rates and share the figures were worked out with. */
+  ratesNote?: string;
   totalLoans: number;
   assignedLoans: number;
   buckets: {
@@ -1185,6 +1189,8 @@ export async function buildTeamCommissionWorkbook(input: {
   ];
   summary.getRow(1).font = { bold: true };
   summary.addRow({ metric: 'Client', value: input.clientName });
+  if (input.month) summary.addRow({ metric: 'Month (payments made in)', value: input.month });
+  if (input.ratesNote) summary.addRow({ metric: 'Rates used', value: input.ratesNote });
   summary.addRow({ metric: 'Distinct loans', value: input.totalLoans });
   summary.addRow({ metric: 'Collections', value: total(input.buckets, 'collections') });
   summary.addRow({
@@ -1194,7 +1200,7 @@ export async function buildTeamCommissionWorkbook(input: {
   summary.addRow({ metric: 'Agent commission', value: total(input.buckets, 'agentCommission') });
   summary.addRow({
     metric: 'Note',
-    value: 'Distinct loan references; agent attribution uses each debtor’s current assignment. A loan may appear in multiple aging buckets.',
+    value: 'Distinct loan references. Each payment is credited to the agent who held the account on the day it was paid, and priced at the rates in Settings when this file was made. A loan may appear in multiple aging buckets.',
   });
 
   const bucketSheet = workbook.addWorksheet('By Bucket');
