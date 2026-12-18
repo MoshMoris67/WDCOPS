@@ -33,6 +33,11 @@ model Client {
   // Null falls back to a generic line — see lib/whatsapp.ts.
   whatsappPayInstruction String?
 
+  // Penalty-discount policy (e.g. Zenka: 50% of the penalty from 60 DPD, 80% from 120, 100% from
+  // 150): a JSON array of { fromDpd, discount } tiers, discount a fraction 0-1. Null = this client
+  // offers none, so the debtor card shows no discount box. See lib/penalty-discount.ts.
+  penaltyDiscountTiers Json?
+
   files           File[]
   reconciliations Reconciliation[]
 }
@@ -145,6 +150,21 @@ model Debtor {
   // context instead of only the handful of fields the schema has dedicated columns for. See
   // ImportRow.extra in lib/excel.ts for how it's built at import time.
   extra           Json?
+
+  // The client's own figures for this loan, refreshed from every daily file (see lib/daily-sync.ts).
+  // dpd is as of figuresAsOf, which is when we received the file that carried it, so "how stale
+  // is this" is always answerable. All null for a client whose file has no such columns.
+  dpd                  Int?
+  principalOutstanding Float?
+  interestOutstanding  Float?
+  penaltyOutstanding   Float?
+  figuresAsOf          DateTime?
+  // Set when the loan left the client's daily list (paid off or otherwise closed on their side).
+  // closedReason: 'paid' | 'discounted' | 'left_list'. waivedPenalty is the penalty a discounted
+  // closure wrote off.
+  closedAt        DateTime?
+  closedReason    String?
+  waivedPenalty   Float?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 

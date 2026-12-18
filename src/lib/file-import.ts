@@ -15,6 +15,12 @@ import {
 // UI shows real import progress with no extra field needed for that specifically.
 const BATCH_SIZE = 1000;
 
+/** The client's own DPD / principal / interest / penalty, stamped with when we received them. */
+export function figuresData(r: { dpd: number | null; principal: number | null; interest: number | null; penalty: number | null }) {
+  if (r.dpd === null && r.principal === null && r.interest === null && r.penalty === null) return {};
+  return { dpd: r.dpd, principalOutstanding: r.principal, interestOutstanding: r.interest, penaltyOutstanding: r.penalty, figuresAsOf: new Date() };
+}
+
 function toDebtorData(fileId: string, r: ImportRow & { assignedAgentId?: string | null }) {
   // A freshly-imported debtor has zero recovery through this system, full stop — even
   // when the client's own file carries a separate "current balance" column that's
@@ -36,6 +42,7 @@ function toDebtorData(fileId: string, r: ImportRow & { assignedAgentId?: string 
     cumulativePaid: 0,
     balance: r.amountOwed,
     extra: Object.keys(r.extra).length > 0 ? r.extra : Prisma.JsonNull,
+    ...figuresData(r),
     // Undefined for a normal import (ImportRow has no such field) — same as never setting
     // it, debtor lands unassigned exactly as before. Only a distributed import supplies a
     // real value (an agent id, or explicit null for "leave unassigned").

@@ -775,6 +775,13 @@ export interface ImportRow {
   phone2: string | null;
   loanRef: string;
   amountOwed: number;
+  // The client's own figures for the loan, when the file carries them under a recognisable
+  // header (see financeColumns). They are kept out of `extra` so the debtor card shows the live
+  // values — refreshed with every daily file — rather than a text copy from the first upload.
+  dpd: number | null;
+  principal: number | null;
+  interest: number | null;
+  penalty: number | null;
   // Every non-empty column the file carries that isn't one of the fields above, keyed by
   // the file's own header text — see buildExtra below. This is also where a file's own
   // "current balance"/"principal balance"-type column ends up: it's no longer a fixed
@@ -788,10 +795,37 @@ export interface ImportRow {
  * agent still sees a client's full row (arrears days, last payment, installment, payroll
  * status, current/principal balance, ...) even though the schema only has dedicated columns
  * for a handful of fields. */
+const FINANCE_SYNONYMS = {
+  dpd: ['dpd', 'daysinarrears', 'daysoverdue', 'dayspastdue', 'daysdelinquent', 'arrearsdays'],
+  principal: ['principaloutstanding', 'outstandingprincipal', 'principalbalance'],
+  interest: ['interestoutstanding', 'outstandinginterest', 'interestbalance'],
+  penalty: ['penaltyoutstanding', 'outstandingpenalty', 'penaltybalance', 'penalties', 'penalty'],
+} as const;
+type FinanceColumns = { dpd?: number; principal?: number; interest?: number; penalty?: number };
+const financeCache = new WeakMap<string[], FinanceColumns>();
+
+/** Where DPD / principal / interest / penalty sit in this header row (exact header matches only). */
+function financeColumns(headers: string[] | undefined): FinanceColumns {
+  if (!headers) return {};
+  const hit = financeCache.get(headers);
+  if (hit) return hit;
+  const cols = headerColumnMap(headers);
+  const found: FinanceColumns = {
+    dpd: findColumn(cols, FINANCE_SYNONYMS.dpd),
+    principal: findColumn(cols, FINANCE_SYNONYMS.principal),
+    interest: findColumn(cols, FINANCE_SYNONYMS.interest),
+    penalty: findColumn(cols, FINANCE_SYNONYMS.penalty),
+  };
+  financeCache.set(headers, found);
+  return found;
+}
+
 function buildExtra(row: string[], headers: string[] | undefined, mapping: ImportMapping): Record<string, string> {
   if (!headers) return {};
+  const fin = financeColumns(headers);
   const consumed = new Set(
     [
+      fin.dpd, fin.principal, fin.interest, fin.penalty,
       mapping.nameCol, mapping.firstNameCol, mapping.lastNameCol, mapping.middleNameCol,
       mapping.phone1Col, mapping.phone2Col, mapping.loanRefCol, mapping.amountOwedCol,
     ].filter((c): c is number => c !== undefined)
@@ -806,6 +840,21 @@ function buildExtra(row: string[], headers: string[] | undefined, mapping: Impor
     extra[key] = value;
   });
   return extra;
+}
+
+function financeFigures(row: string[], headers: string[] | undefined, currency?: string) {
+  const fin = financeColumns(headers);
+  const money = (c: number | undefined) => {
+    const n = c === undefined ? null : cellNumber(row, c);
+    return n === null ? null : usdFromFileAmount(n, currency);
+  };
+  const days = fin.dpd === undefined ? null : cellNumber(row, fin.dpd);
+  return {
+    dpd: days === null ? null : Math.round(days),
+    principal: money(fin.principal),
+    interest: money(fin.interest),
+    penalty: money(fin.penalty),
+  };
 }
 
 export interface ParseResult<T> {
@@ -855,6 +904,7 @@ export function mapImportRow(row: string[], mapping: ImportMapping, rowNumber: n
       phone2: mapping.phone2Col !== undefined ? cellText(row, mapping.phone2Col) || null : null,
       loanRef,
       amountOwed: usdFromFileAmount(amountOwed, mapping.currency),
+      ...financeFigures(row, headers, mapping.currency),
       extra: buildExtra(row, headers, mapping),
     },
   };

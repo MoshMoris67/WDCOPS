@@ -3,13 +3,14 @@ import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/session';
 import { requireRole, isSessionPayload } from '@/lib/rbac';
 import { computeDebtorStatus } from '@/lib/debtor-status';
+import { parseTiers } from '@/lib/penalty-discount';
 
 async function loadDebtor(id: string) {
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
   return prisma.debtor.findUnique({
     where: { id },
     include: {
-      file: { select: { client: { select: { name: true } } } }, // not the whole File row — it carries File.rawFile (the upload, megabytes)
+      file: { select: { client: { select: { name: true, penaltyDiscountTiers: true } } } }, // not the whole File row — it carries File.rawFile (the upload, megabytes)
       assignedAgent: true,
       callLogs: { orderBy: { createdAt: 'desc' }, include: { agent: true } },
       reconciliationEntries: { where: { createdAt: { gte: sevenDaysAgo } }, take: 1 },
@@ -46,6 +47,16 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       assignedAgent: debtor.assignedAgent?.name ?? null,
       branch: debtor.branch,
       extra: (debtor.extra as Record<string, string> | null) ?? null,
+      // The client's own figures (refreshed with each daily file) and its discount policy.
+      dpd: debtor.dpd,
+      principalOutstanding: debtor.principalOutstanding,
+      interestOutstanding: debtor.interestOutstanding,
+      penaltyOutstanding: debtor.penaltyOutstanding,
+      figuresAsOf: debtor.figuresAsOf,
+      closedAt: debtor.closedAt,
+      closedReason: debtor.closedReason,
+      waivedPenalty: debtor.waivedPenalty,
+      penaltyDiscountTiers: parseTiers(debtor.file.client.penaltyDiscountTiers),
       recentlyPaid: debtor.reconciliationEntries.length > 0,
       ...status,
     },

@@ -42,6 +42,13 @@ export function formatMoneyWhole(amount: number): string {
   return `${code} ` + value.toLocaleString(DEPLOYMENT.locale, { maximumFractionDigits: fractionDigits ?? 0 });
 }
 
+/** Full number with up to 2 decimals, never rounded to whole units — for an amount a debtor must
+ *  pay to the cent (a discounted settlement), where "close enough" would not count. */
+export function formatMoneyExact(amount: number): string {
+  const { code, value } = convert(amount);
+  return `${code} ` + value.toLocaleString(DEPLOYMENT.locale, { maximumFractionDigits: 2 });
+}
+
 /** Just the number, whole units, no currency code — for table cells under a "(UGX)" heading. */
 export function formatMoneyBare(amount: number): string {
   const { value, fractionDigits } = convert(amount);
