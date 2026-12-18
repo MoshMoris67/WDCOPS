@@ -15,7 +15,9 @@ export async function GET(req: Request) {
   // explicitly asks for their own queue via ?scope=mine, which an admin who also takes
   // calls needs (My Queue) just as much as a plain agent does.
   const mineOnly = url.searchParams.get('scope') === 'mine';
-  const where: Prisma.DebtorWhereInput = session.role === 'agent' || mineOnly ? { assignedAgentId: session.sub } : {};
+  // A closed loan (left the client's list: paid, or settled with a discount) is never one to call, so
+  // it drops out of every agent's queue; an admin's unscoped list still shows it.
+  const where: Prisma.DebtorWhereInput = session.role === 'agent' || mineOnly ? { assignedAgentId: session.sub, closedAt: null } : {};
 
   // The unscoped admin path (Team Overview's All Debtors table) is the one that can be
   // 85,000+ rows — real pagination + server-side filtering there. The scope=mine path is

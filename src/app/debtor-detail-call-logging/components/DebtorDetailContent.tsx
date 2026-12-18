@@ -17,6 +17,7 @@ import { useCurrentUser } from '@/lib/use-current-user';
 import { clientBadgeVariant } from '@/lib/client-badge';
 import { toDialFormat } from '@/lib/phone';
 import { formatMoney } from '@/lib/money';
+import LoanFiguresCard, { type LoanFigures } from './LoanFiguresCard';
 import { DEPLOYMENT } from '@/config/deployment';
 import { t as translate , localeFor } from '@/i18n';
 
@@ -86,6 +87,8 @@ interface DebtorDetail {
   // text — see Debtor.extra in schema.prisma.
   extra: Record<string, string> | null;
 }
+
+interface DebtorDetail extends LoanFigures {}
 
 interface CallHistoryItem {
   id: string;
@@ -739,6 +742,8 @@ export default function DebtorDetailContent({ embedded, debtorId: debtorIdProp, 
               </button>
             ))}
           </div>
+
+          {activeTab === 'overview' && <LoanFiguresCard f={debtor} />}
 
           {/* Overview tab */}
           {activeTab === 'overview' && (

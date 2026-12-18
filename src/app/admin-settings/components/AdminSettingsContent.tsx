@@ -13,6 +13,7 @@ import { useOfflineGuard } from '@/lib/use-offline-guard';
 import { DEPLOYMENT } from '@/config/deployment';
 import DemoDataCard from './DemoDataCard';
 import CommissionSettingsCard from './CommissionSettingsCard';
+import PenaltyDiscountCard from './PenaltyDiscountCard';
 import { t } from '@/i18n';
 
 interface ClientOption {
@@ -339,6 +340,7 @@ export default function AdminSettingsContent() {
       </div>
 
       <CommissionSettingsCard clients={clients} clientHint={DEPLOYMENT.commissionClientHint} offlineBlocked={offlineBlocked} />
+      <PenaltyDiscountCard clients={clients} offlineBlocked={offlineBlocked} />
 
       {process.env.NEXT_PUBLIC_DEMO_MODE === 'true' && <DemoDataCard />}
 

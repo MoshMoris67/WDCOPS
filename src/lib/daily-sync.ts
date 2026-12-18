@@ -5,12 +5,15 @@ import {
   parseImportRows,
   parseSyncPaymentRows,
   type ImportMapping,
+  type ImportRow,
   type SyncPaymentMapping,
 } from './excel';
 import { assignByCoverageWeight } from './distribution';
 import { agentCoverageWeights } from './coverage';
 import { applyAssignment } from './assignment';
 import { loadClientCommissionConfig, priceRow, recomputeClientCommissionSafe } from './commission';
+import { figuresData } from './file-import';
+import { discountFor, discountedClosing, parseTiers } from './penalty-discount';
 
 // One INSERT per this many rows — same reasoning as file-import.ts's BATCH_SIZE: keeps any
 // single query lightweight regardless of how many genuinely new loans showed up (worst
@@ -85,8 +88,13 @@ export async function runFileSync(fileSyncId: string): Promise<void> {
       return;
     }
 
-    const newDebtorsCount = await syncCallingList(file.id, file.clientId, sheets[0].rows, callingListMapping);
+    // Order matters: new loans first (so a payment on a brand-new loan has a debtor to land on),
+    // then payments, then the refresh/close step — which looks at those payments to tell a
+    // discounted closure from a plain pay-off.
+    const callingList = parseImportRows(sheets[0].rows, callingListMapping).rows;
+    const newDebtorsCount = await syncCallingList(file.id, file.clientId, callingList);
     const { appliedCount, skippedCount } = await syncPayments(file.id, file.clientId, sheets[1].rows, paymentMapping);
+    await refreshFigures(file.id, file.clientId, callingList);
 
     await prisma.fileSync.update({
       where: { id: fileSyncId },
@@ -110,8 +118,7 @@ export async function runFileSync(fileSyncId: string): Promise<void> {
   }
 }
 
-async function syncCallingList(fileId: string, clientId: string, table: string[][], mapping: ImportMapping): Promise<number> {
-  const { rows } = parseImportRows(table, mapping);
+export async function syncCallingList(fileId: string, clientId: string, rows: ImportRow[]): Promise<number> {
   if (rows.length === 0) return 0;
 
   const existingLoanRefs = new Set(
@@ -146,6 +153,7 @@ async function syncCallingList(fileId: string, clientId: string, table: string[]
         cumulativePaid: 0,
         balance: r.amountOwed,
         extra: Object.keys(r.extra).length > 0 ? r.extra : Prisma.JsonNull,
+        ...figuresData(r),
       })),
       select: { id: true, balance: true },
     });
@@ -169,7 +177,7 @@ async function syncCallingList(fileId: string, clientId: string, table: string[]
   return created.length;
 }
 
-async function syncPayments(
+export async function syncPayments(
   fileId: string,
   clientId: string,
   table: string[][],
@@ -256,4 +264,109 @@ async function syncPayments(
   }
 
   return { appliedCount, skippedCount };
+}
+
+
+const REFRESH_BATCH = 1000;
+// A "full list" upload that holds fewer than this share of the loans we still treat as open is
+// assumed to be partial or the wrong file — closing the rest on that basis would wipe the queue.
+const MIN_LIST_SHARE = 0.5;
+
+/**
+ * Brings loans we already hold up to date with today's calling list:
+ * - refreshes DPD / principal / interest / penalty (stamped with when the file arrived);
+ * - closes loans that are no longer on the list (the client's way of saying "settled"), recording
+ *   whether the last payment was a discounted one;
+ * - reopens a closed loan that is on the list again.
+ * Skipped entirely for a list with no such figures, so a client whose file lacks them is unaffected.
+ */
+export async function refreshFigures(fileId: string, clientId: string, rows: ImportRow[]): Promise<{ refreshed: number; closed: number; reopened: number }> {
+  const withFigures = rows.filter((r) => r.dpd !== null || r.principal !== null || r.interest !== null || r.penalty !== null);
+  if (withFigures.length === 0) return { refreshed: 0, closed: 0, reopened: 0 };
+  const now = new Date();
+
+  const client = await prisma.client.findUnique({ where: { id: clientId }, select: { penaltyDiscountTiers: true } });
+  const tiers = parseTiers(client?.penaltyDiscountTiers);
+
+  // 1. Refresh the loans we already have. Only rows whose figures actually differ are written.
+  let refreshed = 0;
+  for (let i = 0; i < withFigures.length; i += REFRESH_BATCH) {
+    const batch = withFigures.slice(i, i + REFRESH_BATCH);
+    const values = batch.map((r) => Prisma.sql`(${r.loanRef}, ${r.dpd}::int, ${r.principal}::float8, ${r.interest}::float8, ${r.penalty}::float8)`);
+    const updated = await prisma.$executeRaw`
+      UPDATE "Debtor" d
+      SET "dpd" = v.dpd, "principalOutstanding" = v.principal, "interestOutstanding" = v.interest,
+          "penaltyOutstanding" = v.penalty, "figuresAsOf" = ${now}, "updatedAt" = ${now}
+      FROM (VALUES ${Prisma.join(values)}) AS v("loanRef", dpd, principal, interest, penalty)
+      WHERE d."fileId" = ${fileId} AND d."loanRef" = v."loanRef"`;
+    refreshed += updated;
+  }
+
+  // 2. Reopen anything closed that is back on the list.
+  const onList = new Set(rows.map((r) => r.loanRef));
+  const reopen = (
+    await prisma.debtor.findMany({ where: { fileId, closedAt: { not: null } }, select: { id: true, loanRef: true, amountOwed: true, cumulativePaid: true } })
+  ).filter((d) => onList.has(d.loanRef));
+  for (const d of reopen) {
+    await prisma.debtor.update({
+      where: { id: d.id },
+      data: { closedAt: null, closedReason: null, waivedPenalty: null, balance: Math.max(0, d.amountOwed - d.cumulativePaid) },
+    });
+  }
+
+  // 3. Close what has left the list (guarded, see MIN_LIST_SHARE).
+  const open = await prisma.debtor.findMany({
+    where: { fileId, closedAt: null },
+    select: { id: true, loanRef: true, dpd: true, principalOutstanding: true, interestOutstanding: true, penaltyOutstanding: true, figuresAsOf: true },
+  });
+  const departing = open.filter((d) => !onList.has(d.loanRef));
+  let closed = 0;
+  if (departing.length > 0 && open.length - departing.length >= open.length * MIN_LIST_SHARE) {
+    // Payments recorded since the figures we held were taken: the closing payment is among them.
+    const entries = await prisma.reconciliationEntry.findMany({
+      where: { debtorId: { in: departing.map((d) => d.id) }, paidDate: { gte: new Date(now.getTime() - 4 * 86_400_000) } },
+      select: { debtorId: true, paidAmount: true, paidDate: true },
+    });
+    const byDebtor = new Map<string, typeof entries>();
+    for (const e of entries) byDebtor.set(e.debtorId, [...(byDebtor.get(e.debtorId) ?? []), e]);
+
+    // Most departing loans have no recent payment to classify: close those in bulk.
+    const quiet = departing.filter((d) => !byDebtor.has(d.id));
+    for (let i = 0; i < quiet.length; i += 5000) {
+      const ids = quiet.slice(i, i + 5000).map((d) => d.id);
+      await prisma.debtor.updateMany({ where: { id: { in: ids } }, data: { closedAt: now, closedReason: 'left_list', balance: 0 } });
+      closed += ids.length;
+    }
+
+    for (const d of departing.filter((x) => byDebtor.has(x.id))) {
+      let reason: 'paid' | 'discounted' | 'left_list' = 'left_list';
+      let waived: number | null = null;
+      const pays = byDebtor.get(d.id) ?? [];
+      if (d.principalOutstanding !== null && d.interestOutstanding !== null && d.penaltyOutstanding !== null && pays.length > 0) {
+        const figs = { principal: d.principalOutstanding, interest: d.interestOutstanding, penalty: d.penaltyOutstanding };
+        const full = discountedClosing(figs, 0).full;
+        const total = pays.reduce((s, p) => s + p.paidAmount, 0);
+        // The figures we held are at most a few days old, so the tier is tried at today's DPD and
+        // the days before it; a payment that matches one of them to the cent is the discounted one.
+        const daysOld = d.figuresAsOf ? Math.max(0, Math.round((now.getTime() - d.figuresAsOf.getTime()) / 86_400_000)) : 0;
+        const dpds = d.dpd === null ? [] : Array.from({ length: daysOld + 1 }, (_, k) => d.dpd! + k);
+        if (tiers) {
+          for (const dpd of dpds) {
+            const disc = discountFor(tiers, dpd);
+            if (disc === 0) continue;
+            const q = discountedClosing(figs, disc);
+            if (q.waived > 0 && pays.some((p) => Math.abs(p.paidAmount - q.closing) < 1)) {
+              reason = 'discounted';
+              waived = q.waived;
+              break;
+            }
+          }
+        }
+        if (reason === 'left_list' && total >= full - 1) reason = 'paid';
+      }
+      await prisma.debtor.update({ where: { id: d.id }, data: { closedAt: now, closedReason: reason, waivedPenalty: waived, balance: 0 } });
+      closed++;
+    }
+  }
+  return { refreshed, closed, reopened: reopen.length };
 }
