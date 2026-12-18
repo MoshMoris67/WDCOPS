@@ -195,9 +195,9 @@ export function rangeOfBandKey(key: string): DayRange | null {
   return legacy ? LEGACY_RANGES[legacy] : null;
 }
 
-/** Which of the client's bands a payment's day range falls in. A range must sit entirely inside
- *  one band; one that straddles two (a "60-120" sheet against 60–89 and 90–120 bands) or fits
- *  none is NOT priced — never silently put in the wrong band. */
+/** Which of the client's bands a payment's day range falls in. A range must sit inside one band
+ *  (give or take one day at an edge, see below); one that is split between two (a "60-120" sheet
+ *  against 60–89 and 90–120 bands) or fits none is NOT priced — never silently put in the wrong band. */
 export function bandFor(bands: Band[], d: DayRange | null): Band | null {
   if (!d) return null;
   if (d.writtenOff) return bands.find((b) => b.writtenOff) ?? null;
@@ -208,7 +208,20 @@ export function bandFor(bands: Band[], d: DayRange | null): Band | null {
     if (d.to === null) return b.to === null && b.from <= from + 1; // "Above 120" (121+) fits a 121+ band, "120+" too
     return b.from <= from && (b.to === null || b.to >= d.to);
   });
-  return hits.length === 1 ? hits[0] : null;
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1 || d.to === null) return null;
+
+  // Sheet names often overlap the band edges by a day ("30-60" and "61-90" against 30–59 and
+  // 60–89 bands): a range that is all but one day inside a single band belongs to it. A range
+  // that is split between two bands (a "60-120" sheet against 60–89 / 90–120) still fits none.
+  const to = d.to;
+  const len = to - from + 1;
+  const near = bands.filter((b) => {
+    if (b.writtenOff || b.from === null) return false;
+    const overlap = Math.min(b.to ?? Infinity, to) - Math.max(b.from, from) + 1;
+    return overlap >= Math.max(1, len - 1);
+  });
+  return near.length === 1 ? near[0] : null;
 }
 
 // ---- Settings, and commission computed from them ----
