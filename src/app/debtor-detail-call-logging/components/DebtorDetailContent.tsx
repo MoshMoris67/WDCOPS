@@ -18,6 +18,7 @@ import { clientBadgeVariant } from '@/lib/client-badge';
 import { toDialFormat } from '@/lib/phone';
 import { formatMoney } from '@/lib/money';
 import LoanFiguresCard, { type LoanFigures } from './LoanFiguresCard';
+import { clientTotalDue } from '@/lib/penalty-discount';
 import { DEPLOYMENT } from '@/config/deployment';
 import { t as translate , localeFor } from '@/i18n';
 
@@ -602,6 +603,15 @@ export default function DebtorDetailContent({ embedded, debtorId: debtorIdProp, 
   }
 
   const recoveryPct = debtor.amountOwed > 0 ? Math.round(((debtor.amountOwed - debtor.balance) / debtor.amountOwed) * 100) : 0;
+  // What the client says is owed today (its own latest figures) beats our balance, which started
+  // from the first upload and so misses interest and penalty added since. Recovery % keeps using
+  // our balance, so reports stay consistent.
+  const live = clientTotalDue(
+    { principal: debtor.principalOutstanding ?? null, interest: debtor.interestOutstanding ?? null, penalty: debtor.penaltyOutstanding ?? null, asOf: debtor.figuresAsOf ? new Date(debtor.figuresAsOf) : null, closed: !!debtor.closedAt },
+    new Date()
+  );
+  const shownBalance = live ? live.total : debtor.balance;
+  const liveAsOf = live ? live.asOf.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : null;
 
   const tabs: { key: TabKey; label: string; icon: typeof User }[] = [
     { key: 'overview', label: 'Overview', icon: User },
@@ -684,7 +694,8 @@ export default function DebtorDetailContent({ embedded, debtorId: debtorIdProp, 
           <div className="flex items-center gap-4 flex-wrap">
             <div className="text-right">
               <p className="text-xs text-muted-foreground uppercase tracking-wider">{translate('Balance')}</p>
-              <p className="font-tabular font-bold text-xl text-negative">{formatMoney(debtor.balance)}</p>
+              <p className="font-tabular font-bold text-xl text-negative">{formatMoney(shownBalance)}</p>
+              {liveAsOf && <p className="text-[10px] text-muted-foreground">{translate('Client total, as of {0}', liveAsOf)}</p>}
             </div>
             <div className="text-right">
               <p className="text-xs text-muted-foreground uppercase tracking-wider">{translate('Paid')}</p>
@@ -759,7 +770,7 @@ export default function DebtorDetailContent({ embedded, debtorId: debtorIdProp, 
                   { label: 'Branch', value: debtor.branch },
                   { label: 'Amount Owed', value: formatMoney(debtor.amountOwed), tabular: true },
                   { label: 'Cumulative Paid', value: formatMoney(debtor.cumulativePaid), tabular: true },
-                  { label: 'Outstanding Balance', value: formatMoney(debtor.balance), tabular: true },
+                  { label: 'Outstanding Balance', value: formatMoney(shownBalance), tabular: true },
                   { label: 'Recovery Rate', value: `${recoveryPct}%`, tabular: true },
                 ].map((field) => (
                   <div key={`field-${field.label}`} className="space-y-0.5">
@@ -891,7 +902,7 @@ export default function DebtorDetailContent({ embedded, debtorId: debtorIdProp, 
                 {[
                   { label: 'Original Debt', value: formatMoney(debtor.amountOwed), color: 'text-foreground' },
                   { label: 'Total Paid', value: formatMoney(debtor.cumulativePaid), color: 'text-positive' },
-                  { label: 'Balance Due', value: formatMoney(debtor.balance), color: 'text-negative' },
+                  { label: 'Balance Due', value: formatMoney(shownBalance), color: 'text-negative' },
                 ].map((item) => (
                   <div key={`pay-${item.label}`} className="bg-secondary/40 rounded-lg p-4 text-center">
                     <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1">{translate(item.label)}</p>
