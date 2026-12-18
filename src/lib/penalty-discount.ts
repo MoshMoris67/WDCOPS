@@ -97,3 +97,17 @@ export function quoteFor(
   const { closing, full, waived } = discountedClosing({ principal: debtor.principal, interest: debtor.interest, penalty: debtor.penalty }, discount);
   return { kind: 'offer', dpd, estimated: fresh.daysOld > 0, discount, closing, full, waived, daysOld: fresh.daysOld };
 }
+
+/**
+ * What the client says is owed right now (principal + interest + penalty from its latest file),
+ * or null when we should fall back to our own balance: no such figures, the loan is closed, or
+ * the figures are 2+ days old. A day-old figure is still shown — the caller labels it "as of".
+ */
+export function clientTotalDue(
+  f: { principal: number | null; interest: number | null; penalty: number | null; asOf: Date | null; closed: boolean },
+  now: Date
+): { total: number; asOf: Date } | null {
+  if (f.closed || f.principal === null || f.interest === null || f.penalty === null || !f.asOf) return null;
+  if (freshness(f.asOf, now).state === 'stale') return null;
+  return { total: cents(f.principal + f.interest + f.penalty), asOf: f.asOf };
+}

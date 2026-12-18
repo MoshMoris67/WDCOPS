@@ -268,6 +268,7 @@
   "Client Name": "Nome do cliente",
   "Client name is required": "O nome do cliente é obrigatório",
   "Client not found": "Cliente não encontrado",
+  "Client total, as of {0}": "Total do cliente, em {0}",
   "Clients": "Clientes",
   "Close": "Fechar",
   "Close modal": "Fechar janela",
