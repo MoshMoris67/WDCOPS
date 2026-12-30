@@ -43,7 +43,11 @@ FROM days GROUP BY 1, 2;
 
 CREATE TEMP TABLE ent ON COMMIT DROP AS
 SELECT e.id, e."debtorId", e."createdAt", d."loanRef" AS ref, d."cumulativePaid"::numeric AS held, e."paidAmount"::numeric AS paid,
-  CASE WHEN e.bucket = 'WO' THEN 'WO' WHEN e."dayFrom" >= 120 THEN '121+' WHEN e."dayFrom" >= 90 THEN '90-120'
+  -- Payments recorded before day ranges were stored carry only a fixed band key (B30...B120).
+  CASE WHEN e.bucket = 'WO' THEN 'WO'
+       WHEN e."dayFrom" IS NULL AND e.bucket = 'B30' THEN '30-59' WHEN e."dayFrom" IS NULL AND e.bucket = 'B60' THEN '60-89'
+       WHEN e."dayFrom" IS NULL AND e.bucket = 'B90' THEN '90-120' WHEN e."dayFrom" IS NULL AND e.bucket = 'B120' THEN '121+'
+       WHEN e."dayFrom" >= 120 THEN '121+' WHEN e."dayFrom" >= 90 THEN '90-120'
        WHEN e."dayFrom" >= 60 THEN '60-89' WHEN e."dayFrom" >= 30 THEN '30-59' ELSE 'unknown' END AS band
 FROM "ReconciliationEntry" e
 JOIN "Reconciliation" r ON r.id = e."reconciliationId"
