@@ -203,7 +203,9 @@ function loadXlsbSheets(buffer: ArrayBuffer): NamedSheet[] {
   if (workbook.SheetNames.length === 0) throw new Error('The workbook has no sheets');
 
   return workbook.SheetNames.map((name) => {
-    const json = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name], { header: 1, raw: true, defval: '' });
+    // blankrows: false — a sheet's "used range" can run to nearly a million empty rows (KCB's book
+    // carries 4.6M of them), and keeping those ran the server out of memory.
+    const json = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name], { header: 1, raw: true, defval: '', blankrows: false });
     return { name, rows: json.map((row) => row.map(cellFromXlsbValue)) };
   });
 }
