@@ -1029,7 +1029,9 @@ export function suggestReconciliationMapping(headers: string[], type: 'full' | '
     ? findColumn(cols, SYNONYMS.cumulativePaid) ?? findColumn(cols, SYNONYMS.amountPaid) ?? findColumnFuzzy(cols, AMOUNT_PAID_FUZZY)
     : findColumn(cols, SYNONYMS.amountPaid) ?? findColumn(cols, SYNONYMS.cumulativePaid) ?? findColumnFuzzy(cols, AMOUNT_PAID_FUZZY);
   const nameCol = findColumn(cols, SYNONYMS.name) ?? findColumnFuzzy(cols, ['name']);
-  const amountOwedCol = findColumn(cols, SYNONYMS.amountOwed);
+  // Same fallback as the import mapping: KCB's file calls it TOTAL_OUT, and leaving this
+  // unmapped meant new loans in a reconciliation were counted as unmatched and never added.
+  const amountOwedCol = findColumn(cols, SYNONYMS.amountOwed) ?? findColumn(cols, SYNONYMS.balance);
 
   const daysCol = findColumn(cols, ['daysinarrears', 'daysoverdue', 'dayspastdue', 'dayspastduedate', 'dpd', 'daysoverduedpd', 'agingdays', 'daysdelinquent', 'arrearsdays']);
 

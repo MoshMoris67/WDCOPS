@@ -9,6 +9,7 @@ import {
 import { assignByCoverageWeight } from './distribution';
 import { agentCoverageWeights } from './coverage';
 import { writeAssignment } from './assignment';
+import { allocateFileTotal, byAge, groupRowsByLoan, loanKey } from './file-total';
 import { loadClientCommissionConfig, priceRow, recomputeClientCommissionSafe } from './commission';
 import type { CommissionSettings } from './commission-math';
 
@@ -281,8 +282,9 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
   const startCursor = r.rowsProcessed;
 
   try {
-    const allRows: ReconciliationRow[] = JSON.parse(r.rawRows);
     const type = r.type as 'full' | 'partial';
+    const parsed: ReconciliationRow[] = JSON.parse(r.rawRows);
+    const allRows = type === 'full' ? groupRowsByLoan(parsed) : parsed;
     // Loaded once per tick, not per row/batch — rates don't change mid-run, and this is
     // null (no commission math at all) for every client without CommissionRate rows
     // configured, same as before this feature existed.
@@ -294,7 +296,10 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
     let pendingNewAccountRows: ReconciliationRow[] = r.pendingNewAccountRows ? JSON.parse(r.pendingNewAccountRows) : [];
 
     while (cursor < allRows.length && Date.now() - started < timeBudgetMs) {
-      const batch = allRows.slice(cursor, cursor + BATCH_SIZE);
+      let end = Math.min(cursor + BATCH_SIZE, allRows.length);
+      // A full file's rows for one loan are totalled together, so they stay in one batch.
+      while (type === 'full' && end < allRows.length && loanKey(allRows[end]) === loanKey(allRows[end - 1])) end++;
+      const batch = allRows.slice(cursor, end);
 
       const loanRefs = [...new Set(batch.map((row) => row.loanRef).filter((v): v is string => !!v))];
       const phones = [...new Set(batch.map((row) => row.phone).filter((v): v is string => !!v))];
@@ -312,11 +317,8 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
         : [];
 
       // Debtors an earlier batch of this same reconciliation already applied a row to (every
-      // matched row writes an entry, even a 0 one). In a full reconciliation a debtor's first
-      // row sets their cumulative figure and every further row for them in the same file
-      // adds to it: KCB's file lists a loan once per aging bucket it was collected in (e.g.
-      // "Before 60" and "60-89"), sheets thousands of rows apart, and the loan's collections
-      // are the sum of those rows — the second row used to replace the first instead.
+      // matched row writes an entry, even a 0 one). Rows are grouped by loan, so this only
+      // happens when a second loan ref reaches the same debtor by phone: its rows then add on.
       const touchedEarlier = type === 'full' && candidates.length > 0
         ? new Set(
             (await prisma.reconciliationEntry.findMany({
@@ -336,6 +338,25 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
 
       const debtorUpdates: ReturnType<typeof prisma.debtor.update>[] = [];
       const entryCreates: ReturnType<typeof prisma.reconciliationEntry.create>[] = [];
+      const match = (row: ReconciliationRow) =>
+        (row.loanRef && byLoanRef.get(row.loanRef)) || (row.phone && byPhone.get(row.phone)) || null;
+
+      // A full file states each loan's total, possibly over several rows: compare the total once.
+      const fileFigures = new Map<ReconciliationRow, { paidAmount: number; cumulativePaid: number }>();
+      if (type === 'full') {
+        const rowsOf = new Map<string, { paid: number; rows: ReconciliationRow[] }>();
+        for (const row of batch) {
+          const debtor = match(row);
+          if (!debtor || touchedEarlier.has(debtor.id)) continue;
+          const own = rowsOf.get(debtor.id) ?? { paid: debtor.cumulativePaid, rows: [] };
+          own.rows.push(row);
+          rowsOf.set(debtor.id, own);
+        }
+        for (const { paid, rows } of rowsOf.values()) {
+          for (const [row, figures] of allocateFileTotal(rows, paid)) fileFigures.set(row, figures);
+        }
+      }
+
       // A duplicate loan ref/phone within one batch means the same debtor gets touched
       // twice before the batch's transaction ever commits — track each debtor's
       // running (not-yet-committed) cumulativePaid so the second occurrence builds on
@@ -343,7 +364,7 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
       const runningCumulativePaid = new Map<string, number>();
 
       for (const row of batch) {
-        const debtor = (row.loanRef && byLoanRef.get(row.loanRef)) || (row.phone && byPhone.get(row.phone)) || null;
+        const debtor = match(row);
 
         if (!debtor) {
           if (row.name && row.phone && row.amountOwed !== null) {
@@ -357,10 +378,10 @@ async function runReconciliationTick(reconciliationId: string, timeBudgetMs: num
         const alreadyTouched = runningCumulativePaid.has(debtor.id);
         const currentCumulativePaid = runningCumulativePaid.get(debtor.id) ?? debtor.cumulativePaid;
         const oldBalance = alreadyTouched ? Math.max(0, debtor.amountOwed - currentCumulativePaid) : debtor.balance;
-        const firstRowForDebtor = !alreadyTouched && !touchedEarlier.has(debtor.id);
-        const newCumulativePaid = type === 'full' && firstRowForDebtor ? row.amount : currentCumulativePaid + row.amount;
+        const figures = fileFigures.get(row);
+        const newCumulativePaid = figures ? figures.cumulativePaid : currentCumulativePaid + row.amount;
         const newBalance = Math.max(0, debtor.amountOwed - newCumulativePaid);
-        const paidAmount = Math.max(0, newCumulativePaid - currentCumulativePaid);
+        const paidAmount = figures ? figures.paidAmount : Math.max(0, row.amount);
         runningCumulativePaid.set(debtor.id, newCumulativePaid);
 
         debtorUpdates.push(
@@ -562,18 +583,19 @@ async function loadNewAccountContext(clientId: string): Promise<NewAccountContex
 // new debtor, with their amounts added — the same rule the matched rows follow. Without
 // this, a loan listed on two of KCB's bucket sheets became two debtors with one loan ref.
 // amountOwed takes the largest figure: after a loan rolls into the next bucket, its later
-// row's outstanding is already net of what the earlier row collected.
-function mergeNewAccountRows(rows: ReconciliationRow[]): ReconciliationRow[] {
-  const merged = new Map<string, ReconciliationRow>();
+// row's outstanding is already net of what the earlier row collected. The rows are kept, so
+// each one's payment is still priced in its own band.
+function mergeNewAccountRows(rows: ReconciliationRow[]) {
+  const merged = new Map<string, { row: ReconciliationRow; parts: ReconciliationRow[] }>();
   for (const row of rows) {
-    const key = row.loanRef ? `ref:${row.loanRef}` : `phone:${row.phone}`;
-    const existing = merged.get(key);
+    const existing = merged.get(loanKey(row));
     if (!existing) {
-      merged.set(key, { ...row });
+      merged.set(loanKey(row), { row: { ...row }, parts: [row] });
       continue;
     }
-    existing.amount += row.amount;
-    existing.amountOwed = Math.max(existing.amountOwed ?? 0, row.amountOwed ?? 0);
+    existing.row.amount += row.amount;
+    existing.row.amountOwed = Math.max(existing.row.amountOwed ?? 0, row.amountOwed ?? 0);
+    existing.parts.push(row);
   }
   return [...merged.values()];
 }
@@ -586,7 +608,8 @@ async function createNewAccounts(
   commissionConfig: CommissionSettings | null,
   ctx: NewAccountContext
 ): Promise<{ createdCount: number; paidTotal: number }> {
-  const newAccountRows = mergeNewAccountRows(unmergedRows);
+  const accounts = mergeNewAccountRows(unmergedRows);
+  const newAccountRows = accounts.map((a) => a.row);
   const newFile = await tx.file.create({
     data: {
       clientId,
@@ -626,26 +649,29 @@ async function createNewAccounts(
 
   // A new account that arrived already partly paid is a real recovery — log it
   // the same way an ordinary reconciliation entry would, so reports pick it up.
-  // Priced off the source row's own bucket, not the new debtor's freshly-assigned agent's
-  // usual bucket — `created[i]` and `newAccountRows[i]` stay in step because
-  // createManyAndReturn preserves input order.
+  // Priced off the source rows' own buckets — `created[i]` and `accounts[i]` stay in step
+  // because createManyAndReturn preserves input order.
   let paidTotal = 0;
   const entries: Prisma.ReconciliationEntryCreateManyInput[] = [];
   for (let i = 0; i < created.length; i++) {
     const debtor = created[i];
-    if (debtor.cumulativePaid > 0) {
-      const priced = priceRow(commissionConfig, newAccountRows[i], debtor.cumulativePaid, assignment.has(debtor.id));
+    let balance = debtor.amountOwed;
+    for (const part of [...accounts[i].parts].sort(byAge)) {
+      if (part.amount <= 0) continue;
+      const priced = priceRow(commissionConfig, part, part.amount, assignment.has(debtor.id));
+      const newBalance = Math.max(0, balance - part.amount);
       entries.push({
         reconciliationId,
         debtorId: debtor.id,
-        oldBalance: debtor.amountOwed,
-        newBalance: debtor.balance,
-        paidAmount: debtor.cumulativePaid,
+        oldBalance: balance,
+        newBalance,
+        paidAmount: part.amount,
         ...priced.store,
         companyCommission: priced.companyCommission,
         agentCommission: priced.agentCommission,
       });
-      paidTotal += debtor.cumulativePaid;
+      balance = newBalance;
+      paidTotal += part.amount;
     }
   }
   if (entries.length > 0) await tx.reconciliationEntry.createMany({ data: entries });

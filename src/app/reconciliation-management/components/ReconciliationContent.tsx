@@ -784,6 +784,13 @@ export default function ReconciliationContent() {
                   </button>
                 )}
 
+                {selectedRecon.status === 'processed' && selectedRecon.errorSummary && (
+                  <div className="bg-[var(--negative-bg)] border border-[#FECACA] rounded-lg p-3 text-xs text-negative">
+                    <p className="font-semibold mb-1">{t('Some rows were left out')}</p>
+                    <p>{selectedRecon.errorSummary}</p>
+                  </div>
+                )}
+
                 {selectedRecon.status === 'failed' && (
                   <div className="bg-[var(--negative-bg)] border border-[#FECACA] rounded-lg p-3 text-xs text-negative">
                     <p className="font-semibold mb-1">{t('Processing Failed')}</p>
